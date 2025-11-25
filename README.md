@@ -1,4 +1,5 @@
 # LFP TCP Congestion Analysis
+### By Maya Treves and Seokha Kang
 
 This project analyzes and compares the behavior of several TCP congestion control algorithms (Reno, CUBIC, BBR) under "Long Fat Pipe" (LFP) network conditions.
 
