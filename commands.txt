@@ -1,0 +1,13 @@
+iperf3 -s
+
+docker build -t lfp-experiment .
+
+docker stop lfp_container && docker rm lfp_container
+
+docker run -it --privileged -v "$(pwd)":/project --name lfp_container lfp-experiment
+
+iperf3 -c host.docker.internal -p 5201 -t 5 -w 100K
+
+bash run_experiment.sh
+
+python3 tcp_analyzer.py

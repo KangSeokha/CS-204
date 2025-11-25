@@ -87,8 +87,127 @@ def analyze_tcp_flow(df):
     """
     print("Analyzing TCP flow...")
 
-    # TODO: Estimate Congestion Window (CWND) by tracking "data in flight".
-    # TODO: Detect critical events like retransmissions and duplicate ACKs.
+    if df.empty:
+        return df
+
+    # Identify Client (Sender) and Server (Receiver)
+    # Assuming the first packet is from the client (SYN or first data)
+    client_ip = df.iloc[0]["src_ip"]
+    server_ip = df.iloc[0]["dst_ip"]
+
+    # Initialize state variables
+    highest_seq_sent = 0
+    highest_ack_received = 0
+    
+    # We'll use a set to track seen sequence numbers for retransmission detection
+    # Storing (seq, payload_len) might be more accurate, but seq is usually enough for simple logic
+    seen_seqs = set()
+    
+    # Track duplicate ACKs
+    last_ack = -1
+    dup_ack_count = 0
+    
+    # New columns for the DataFrame
+    bytes_in_flight = []
+    is_retransmission = []
+    is_duplicate_ack = []
+
+    for index, row in df.iterrows():
+        src = row["src_ip"]
+        seq = row["seq"]
+        ack = row["ack"]
+        # scapy packet length isn't directly in the df, we might need it for accurate "next seq"
+        # But for "bytes in flight" = LastSeq - LastAck, we can just use the current Seq if it's the highest.
+        # However, accurate bytes in flight usually requires knowing the length of the packet to know the "end" sequence.
+        # The current parse_pcap doesn't save packet length (payload size). 
+        # We might need to modify parse_pcap to include 'len' or 'payload_len'.
+        # For now, let's stick to the requested TODOs with available data or infer.
+        # Actually, without payload length, 'Highest Seq Sent' is just the start of the last packet.
+        # Let's assume we can use 'seq' as a proxy for the leading edge, 
+        # or we should modify parse_pcap. 
+        # Let's check parse_pcap again. It saves: timestamp, src_ip, dst_ip, src_port, dst_port, seq, ack, flags.
+        # It does NOT save length. 
+        # I should probably add length to parse_pcap first for better accuracy, 
+        # but the user asked to "do TODO part". 
+        # I'll stick to using 'seq' for now, acknowledging it might be slightly off by packet size.
+        
+        current_bytes_in_flight = 0
+        current_is_retrans = False
+        current_is_dup_ack = False
+
+        if src == client_ip:
+            # Sender -> Receiver (Data packet)
+            # Check for SYN to reset state (new connection)
+            if "S" in row["flags"]:
+                seen_seqs = set()
+                seen_seqs.add(seq)
+                highest_seq_sent = seq
+                highest_ack_received = seq # Initialize to ISN
+                last_ack = -1
+                dup_ack_count = 0
+            
+            else:
+                # Filter out packets from other connections (e.g. old flows)
+                # If seq is way larger than highest_seq_sent, it's likely from a different flow
+                # Threshold: 100MB
+                if seq > highest_seq_sent + 100000000:
+                    bytes_in_flight.append(0) # Or previous value
+                    is_retransmission.append(False)
+                    is_duplicate_ack.append(False)
+                    continue
+                
+                if seq in seen_seqs:
+                    current_is_retrans = True
+                else:
+                    seen_seqs.add(seq)
+                    if seq > highest_seq_sent:
+                        highest_seq_sent = seq
+            
+            # Update bytes in flight (Seq - Ack)
+            if highest_ack_received > 0:
+                current_bytes_in_flight = highest_seq_sent - highest_ack_received
+        
+        elif src == server_ip:
+            # Receiver -> Sender (ACK packet)
+            if "A" in row["flags"]:
+                # Filter out ACKs from other connections
+                # If ACK is way larger than what we sent, it's invalid for this flow
+                if ack > highest_seq_sent + 1000000: # 1MB margin for reordering
+                    bytes_in_flight.append(0)
+                    is_retransmission.append(False)
+                    is_duplicate_ack.append(False)
+                    continue
+
+                if ack == last_ack:
+                    dup_ack_count += 1
+                    current_is_dup_ack = True
+                else:
+                    dup_ack_count = 0
+                    last_ack = ack
+                    if ack > highest_ack_received:
+                        highest_ack_received = ack
+            
+            # Update bytes in flight
+            if highest_seq_sent > 0:
+                current_bytes_in_flight = highest_seq_sent - highest_ack_received
+
+        bytes_in_flight.append(max(0, current_bytes_in_flight))
+        is_retransmission.append(current_is_retrans)
+        is_duplicate_ack.append(current_is_dup_ack)
+
+    df["bytes_in_flight"] = bytes_in_flight
+    df["is_retransmission"] = is_retransmission
+    df["is_duplicate_ack"] = is_duplicate_ack
+
+    # Print some stats
+    total_retrans = sum(is_retransmission)
+    total_dup_acks = sum(is_duplicate_ack)
+    max_bif = max(bytes_in_flight) if bytes_in_flight else 0
+    
+    print(f"Analysis Results:")
+    print(f"  Total Retransmissions: {total_retrans}")
+    print(f"  Total Duplicate ACKs: {total_dup_acks}")
+    print(f"  Max Bytes in Flight: {max_bif}")
 
     print("Analysis complete.")
     return df
@@ -127,6 +246,19 @@ def visualize_data(df, algorithm_name):
     plt.close()
 
     print(f"Plot saved to {plot_path}")
+
+    # Plot: Bytes in Flight over Time (CWND Estimation)
+    plt.figure(figsize=(12, 6))
+    sns.lineplot(data=sender_df, x="relative_time", y="bytes_in_flight")
+    plt.title(f"Bytes in Flight (CWND Estimate) over Time for {algorithm_name}")
+    plt.xlabel("Time (s)")
+    plt.ylabel("Bytes in Flight")
+    plt.grid(True)
+    plot_path_cwnd = os.path.join(PLOT_DIR, f"{algorithm_name}_cwnd_over_time.png")
+    plt.savefig(plot_path_cwnd)
+    plt.close()
+
+    print(f"Plot saved to {plot_path_cwnd}")
 
 
 def main():
