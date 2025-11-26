@@ -111,6 +111,8 @@ def analyze_tcp_flow(df):
     bytes_in_flight = []
     is_retransmission = []
     is_duplicate_ack = []
+    is_out_of_order = []
+    is_packet_loss = []
 
     for index, row in df.iterrows():
         src = row["src_ip"]
@@ -134,6 +136,8 @@ def analyze_tcp_flow(df):
         current_bytes_in_flight = 0
         current_is_retrans = False
         current_is_dup_ack = False
+        current_is_ooo = False
+        current_is_loss = False
 
         if src == client_ip:
             # Sender -> Receiver (Data packet)
@@ -160,8 +164,21 @@ def analyze_tcp_flow(df):
                     current_is_retrans = True
                 else:
                     seen_seqs.add(seq)
-                    if seq > highest_seq_sent:
-                        highest_seq_sent = seq
+
+                # Check for out-of-order packets
+                current_is_ooo = False
+                if seq < highest_seq_sent and not current_is_retrans:
+                    current_is_ooo = True
+
+                # Update highest_seq
+                if not current_is_retrans and seq > highest_seq_sent:
+                    highest_seq_sent = seq
+
+                current_is_loss = False
+                # Check for packet loss
+                if current_is_retrans or dup_ack_count >= 3:
+                    current_is_loss = True
+
             
             # Update bytes in flight (Seq - Ack)
             if highest_ack_received > 0:
@@ -194,10 +211,14 @@ def analyze_tcp_flow(df):
         bytes_in_flight.append(max(0, current_bytes_in_flight))
         is_retransmission.append(current_is_retrans)
         is_duplicate_ack.append(current_is_dup_ack)
+        is_out_of_order.append(current_is_ooo)
+        is_packet_loss.append(current_is_loss)
 
     df["bytes_in_flight"] = bytes_in_flight
     df["is_retransmission"] = is_retransmission
     df["is_duplicate_ack"] = is_duplicate_ack
+    df["is_out_of_order"] = is_out_of_order
+    df["is_packet_loss"] = is_packet_loss
 
     # Print some stats
     total_retrans = sum(is_retransmission)
