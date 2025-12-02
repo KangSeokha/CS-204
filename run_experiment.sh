@@ -19,10 +19,28 @@ ALGORITHMS=("reno" "cubic" "bbr")
 
 setup_lfp() {
     echo "Setting up LFP conditions on $INTERFACE..."
+    
+    # Check current limits
+    echo "Current TCP buffer limits:"
+    sysctl net.core.rmem_max
+    sysctl net.core.wmem_max
+    sysctl net.ipv4.tcp_rmem
+    sysctl net.ipv4.tcp_wmem
+
+    # Increase TCP buffer limits to allow larger window sizes
+    # Note: net.core.rmem_max/wmem_max might fail in Docker (Operation not permitted), 
+    # but net.ipv4.tcp_rmem/tcp_wmem usually work and control autotuning.
+    echo "Attempting to increase TCP buffer limits..."
+    sysctl -w net.core.rmem_max=2500000 2>/dev/null || echo "Note: Could not set rmem_max (expected in Docker)"
+    sysctl -w net.core.wmem_max=2500000 2>/dev/null || echo "Note: Could not set wmem_max (expected in Docker)"
+    sysctl -w net.ipv4.tcp_rmem="4096 87380 12582912" || echo "Failed to set tcp_rmem"
+    sysctl -w net.ipv4.tcp_wmem="4096 16384 12582912" || echo "Failed to set tcp_wmem"
+
     # Clear existing rules
     tc qdisc del dev $INTERFACE root
     # Add new rules
-    tc qdisc add dev $INTERFACE root netem delay $DELAY loss $LOSS rate $RATE
+    # We add 'limit 5000' to create a large buffer (Bufferbloat scenario)
+    tc qdisc add dev $INTERFACE root netem delay $DELAY loss $LOSS rate $RATE limit 5000
     echo "LFP conditions set."
 }
 
@@ -48,9 +66,11 @@ run_test() {
     # Make sure you have an iperf server running on another machine.
     # We use host.docker.internal, a special DNS name that resolves to the host machine from within the container.
     echo "Starting iperf client..."
-    # We add the -w flag to set a small TCP window/buffer size.
-    # This is crucial for LFP tests to prevent the client from exiting prematurely.
-    iperf3 -c host.docker.internal -p 5201 -t $DURATION -w 100K
+    # We REMOVED the -w flag.
+    # Why? In Docker, we cannot easily raise the max fixed buffer size (rmem_max/wmem_max).
+    # However, we CAN raise the autotuning limits (tcp_rmem/tcp_wmem).
+    # By removing -w, iperf3 uses autotuning, which can now reach larger window sizes (up to ~4MB or 6MB as set above).
+    iperf3 -c host.docker.internal -p 5201 -t $DURATION
 
     # 4. Stop tcpdump
     echo "Stopping tcpdump..."

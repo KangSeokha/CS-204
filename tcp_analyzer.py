@@ -14,71 +14,69 @@ IPERF_PORT = 5201  # Default iperf3 port
 
 def parse_pcap(file_path):
     """
-    Parses a .pcap file and extracts TCP flow information for the main iperf stream.
+    Parses a .pcap file and extracts TCP flow information, separating distinct flows.
+    Returns a dictionary of flows, where keys are flow tuples and values are DataFrames.
     """
     print(f"Parsing {file_path}...")
     packets = rdpcap(file_path)
 
-    data = []
-    client_ip, server_ip = None, None
+    flows = {}  # Key: (client_ip, client_port, server_ip, server_port), Value: list of records
 
     for packet in packets:
         # We are only interested in TCP/IP packets
         if not (IP in packet and TCP in packet):
             continue
 
-        # The first packet on the iperf port with a SYN flag establishes our flow
-        if client_ip is None and (
-            packet[TCP].sport == IPERF_PORT or packet[TCP].dport == IPERF_PORT
-        ):
-            if "S" in packet[TCP].flags:
-                client_ip = packet[IP].src
-                server_ip = packet[IP].dst
-                print(
-                    f"Identified iperf stream: Client={client_ip}, Server={server_ip} on port {packet[TCP].dport}"
-                )
+        src_ip = packet[IP].src
+        dst_ip = packet[IP].dst
+        src_port = packet[TCP].sport
+        dst_port = packet[TCP].dport
+        
+        # Filter for iperf traffic
+        if src_port != IPERF_PORT and dst_port != IPERF_PORT:
+            continue
 
-        # If the flow is established, capture all packets belonging to it
-        if client_ip:
-            is_client_to_server = (
-                packet[IP].src == client_ip and packet[IP].dst == server_ip
-            )
-            is_server_to_client = (
-                packet[IP].src == server_ip and packet[IP].dst == client_ip
-            )
-            on_iperf_port = (
-                packet[TCP].sport == IPERF_PORT or packet[TCP].dport == IPERF_PORT
-            )
+        # Normalize flow key: (client_ip, client_port, server_ip, server_port)
+        # We assume the client has the ephemeral port and server has IPERF_PORT
+        if dst_port == IPERF_PORT:
+            # Client -> Server
+            flow_key = (src_ip, src_port, dst_ip, dst_port)
+        else:
+            # Server -> Client
+            flow_key = (dst_ip, dst_port, src_ip, src_port)
 
-            if (is_client_to_server or is_server_to_client) and on_iperf_port:
-                record = {
-                    "timestamp": float(packet.time),
-                    "src_ip": packet[IP].src,
-                    "dst_ip": packet[IP].dst,
-                    "src_port": packet[TCP].sport,
-                    "dst_port": packet[TCP].dport,
-                    "seq": packet[TCP].seq,
-                    "ack": packet[TCP].ack,
-                    "flags": str(packet[TCP].flags),
-                }
-                data.append(record)
+        if flow_key not in flows:
+            flows[flow_key] = []
 
-    if not data:
+        record = {
+            "timestamp": float(packet.time),
+            "src_ip": src_ip,
+            "dst_ip": dst_ip,
+            "src_port": src_port,
+            "dst_port": dst_port,
+            "seq": packet[TCP].seq,
+            "ack": packet[TCP].ack,
+            "flags": str(packet[TCP].flags),
+        }
+        flows[flow_key].append(record)
+
+    if not flows:
         print(
             f"Warning: Could not find any TCP data for an iperf stream on port {IPERF_PORT} in {file_path}."
         )
-    else:
-        print(
-            f"Finished parsing {file_path}. Found {len(data)} packets in the iperf stream."
-        )
+        return {}
+    
+    print(f"Found {len(flows)} distinct flows.")
+    
+    flow_dfs = {}
+    for key, data in flows.items():
+        df = pd.DataFrame(data)
+        if not df.empty:
+            df["relative_time"] = df["timestamp"] - df["timestamp"].min()
+            flow_dfs[key] = df
+            print(f"  Flow {key}: {len(df)} packets")
 
-    df = pd.DataFrame(data)
-
-    # Set a relative timestamp
-    if not df.empty:
-        df["relative_time"] = df["timestamp"] - df["timestamp"].min()
-
-    return df
+    return flow_dfs
 
 
 def analyze_tcp_flow(df):
@@ -158,6 +156,8 @@ def analyze_tcp_flow(df):
                     bytes_in_flight.append(0) # Or previous value
                     is_retransmission.append(False)
                     is_duplicate_ack.append(False)
+                    is_out_of_order.append(False)
+                    is_packet_loss.append(False)
                     continue
                 
                 if seq in seen_seqs:
@@ -193,6 +193,8 @@ def analyze_tcp_flow(df):
                     bytes_in_flight.append(0)
                     is_retransmission.append(False)
                     is_duplicate_ack.append(False)
+                    is_out_of_order.append(False)
+                    is_packet_loss.append(False)
                     continue
 
                 if ack == last_ack:
@@ -299,11 +301,16 @@ def main():
         algorithm_name = pcap_file.split("_")[0]
 
         # Phase 3: Log Parsing
-        df = parse_pcap(file_path)
+        flow_dfs = parse_pcap(file_path)
 
-        if df.empty:
+        if not flow_dfs:
             print(f"No TCP data found for iperf in {pcap_file}. Skipping.")
             continue
+        
+        # Select the flow with the most packets (likely the main data connection)
+        best_flow_key = max(flow_dfs, key=lambda k: len(flow_dfs[k]))
+        df = flow_dfs[best_flow_key]
+        print(f"Selected main flow: {best_flow_key} with {len(df)} packets.")
 
         # Phase 4: Comparative Data Analysis
         analyzed_df = analyze_tcp_flow(df)
