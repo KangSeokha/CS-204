@@ -260,9 +260,11 @@ def visualize_data(df, algorithm_name):
     # Plot: Sequence Number over Time
     plt.figure(figsize=(12, 6))
     sns.lineplot(data=sender_df, x="relative_time", y="seq")
-    plt.title(f"TCP Sequence Number over Time for {algorithm_name}")
-    plt.xlabel("Time (s)")
-    plt.ylabel("Sequence Number")
+    plt.title(f"TCP Sequence Number over Time for {algorithm_name}", fontsize=20)
+    plt.xticks(fontsize=16)
+    plt.yticks(fontsize=16)
+    plt.xlabel("Time (s)", fontsize=18)
+    plt.ylabel("Sequence Number", fontsize=18)
     plt.grid(True)
     plot_path = os.path.join(PLOT_DIR, f"{algorithm_name}_seq_over_time.png")
     plt.savefig(plot_path)
@@ -273,9 +275,11 @@ def visualize_data(df, algorithm_name):
     # Plot: Bytes in Flight over Time (CWND Estimation)
     plt.figure(figsize=(12, 6))
     sns.lineplot(data=sender_df, x="relative_time", y="bytes_in_flight")
-    plt.title(f"Bytes in Flight (CWND Estimate) over Time for {algorithm_name}")
-    plt.xlabel("Time (s)")
-    plt.ylabel("Bytes in Flight")
+    plt.title(f"Bytes in Flight (CWND Estimate) over Time for {algorithm_name}", fontsize=20)
+    plt.xticks(fontsize=16)
+    plt.yticks(fontsize=16)
+    plt.xlabel("Time (s)", fontsize=18)
+    plt.ylabel("Bytes in Flight", fontsize=18)
     plt.grid(True)
     plot_path_cwnd = os.path.join(PLOT_DIR, f"{algorithm_name}_cwnd_over_time.png")
     plt.savefig(plot_path_cwnd)
@@ -314,6 +318,8 @@ def main():
 
         # Phase 4: Comparative Data Analysis
         analyzed_df = analyze_tcp_flow(df)
+        # Uncomment to print first ten lines of DF
+        # analyzed_df.head(10).to_csv('presentation.csv')
 
         # Phase 4: Visualization
         visualize_data(analyzed_df, algorithm_name)
